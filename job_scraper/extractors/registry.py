@@ -134,11 +134,14 @@ REGISTRY: dict[str, ExtractorFn] = {
     # alone. The location filter lives in the URL, as it did in the old module's
     # request body. Its front end ignores `startrow` and pages by a zero-based
     # `pageNumber` (2026-11-20, the first run whose listing needed a second page).
+    # `sortBy=date` is its "Most Recent" option: the default "Most Relevant"
+    # ties every posting on an empty search, and run 48 got a page two that
+    # repeated a row of page one, so one posting was on neither (2026-11-28).
     "tetrapak": partial(
         successfactors_html.extract,
         source_name="tetrapak",
         page_step=10,
-        base_search_url="https://jobs.tetrapak.com/search/?q=&locationsearch=Sweden",
+        base_search_url="https://jobs.tetrapak.com/search/?q=&locationsearch=Sweden&sortBy=date",
         page_param="pageNumber",
     ),
     "iss": partial(
