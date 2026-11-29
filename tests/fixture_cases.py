@@ -137,7 +137,9 @@ FIXTURE_CASES: dict[str, tuple[str, str, Extractor]] = {
         # The whole walk, two rendered pages (tetrapak.html + tetrapak.p1.html),
         # captured by the owner on 2026-11-20 once the walk paged by
         # `pageNumber`. The registry's base URL, not this one, is what is
-        # fetched, so the rows' `listing_url` is the registry's.
+        # fetched, so the rows' `listing_url` is the registry's — as it was at
+        # capture. The registry has since added `sortBy=date` (2026-11-29);
+        # these pages predate it, so this keeps the URL they came from.
         lambda url, fetch: successfactors_html.extract(
             url,
             fetch,

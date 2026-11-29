@@ -544,6 +544,54 @@ def test_tetrapak_is_registered_to_page_by_page_number() -> None:
     assert REGISTRY["tetrapak"].keywords["page_param"] == "pageNumber"
 
 
+def test_successfactors_a_row_repeated_on_the_next_page_is_a_short_walk() -> None:
+    """Run 48's tetrapak failure (2026-11-28): 14 postings, page two repeats one of page one.
+
+    Under the board's default "Most Relevant" order an empty search ties every
+    posting, and the order changed between the two renders: page two opened
+    with a row page one already held, so a fourteenth posting was on neither.
+    The walk must refuse that rather than store thirteen.
+    """
+    base = "https://jobs.tetrapak.com/search/?q=&locationsearch=Sweden"
+    pages = {
+        0: _sf_rows_page(list(range(10)), total=14),
+        1: _sf_rows_page([7, 10, 11, 12], total=14),
+    }
+
+    def fetch(url: str, *args: Any, **kwargs: Any) -> str:
+        return pages[int(parse_qs(urlparse(url).query)["pageNumber"][0])]
+
+    with pytest.raises(ShortWalkError, match="holding 13 .* says it has 14"):
+        successfactors_html.extract(
+            base,
+            fetch,
+            source_name="tetrapak",
+            page_step=10,
+            base_search_url=base,
+            page_param="pageNumber",
+        )
+
+
+def test_tetrapak_is_registered_to_ask_for_one_order_on_every_page() -> None:
+    """Every page of the registry's walk asks for `sortBy=date` (2026-11-29).
+
+    "Most Recent" is the board's own second sort option, and a URL parameter
+    like `pageNumber`. Two live walks under it returned 14 of 14 in one order.
+    """
+    pages = {0: _sf_rows_page(list(range(10)), total=12), 1: _sf_rows_page([10, 11], total=12)}
+    asked: list[dict[str, list[str]]] = []
+
+    def fetch(url: str, *args: Any, **kwargs: Any) -> str:
+        query = parse_qs(urlparse(url).query, keep_blank_values=True)
+        asked.append(query)
+        return pages[int(query["pageNumber"][0])]
+
+    jobs = REGISTRY["tetrapak"]("https://jobs.tetrapak.com/search/?searchResultView=LIST", fetch)
+    assert len(jobs) == 12
+    assert [q["sortBy"] for q in asked] == [["date"], ["date"]]
+    assert [q["locationsearch"] for q in asked] == [["Sweden"], ["Sweden"]]
+
+
 def test_successfactors_a_moved_board_fails_the_source_like_a_short_walk() -> None:
     """A run counts it as a failed source: stored jobs kept, nothing delisted."""
     assert issubclass(successfactors_html.BoardMovedError, ShortWalkError)

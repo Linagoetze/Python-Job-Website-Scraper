@@ -25,7 +25,7 @@ name or URL goes in this file**.
 | 5 | The re-filter pass rejects rows `include_keywords` admitted | 1 hr | Sonnet 5 | `think` | parked | `op5-refilter-keywords` | [F1](AUDIT-SP.md#f1-the-end-of-run-re-filter-can-permanently-reject-a-job-the-run-just-kept) |
 | 6 | `fjallraven` returns no rows | 1 hr | Sonnet 5 | `think` | done 2026-11-25: dropped as a source | `fix-oatly-tetrapak-paging` | [F2](AUDIT-SP.md#f2-fjallraven-has-returned-nothing-for-ten-runs-and-nobody-has-looked) |
 | 7 | The goldens check row 1 only, and five tests skip on a missing fixture | 1.5 hr | Sonnet 5 | `think` | parked | `op7-every-row-checks` | [F3](AUDIT-SP.md#f3-the-golden-tests-look-at-each-saved-pages-first-posting-only) |
-| 8 | SuccessFactors reads its URL from the registry | 2 hr | Opus 5 | `think` | parked | `op8-successfactors-config` | [F7](AUDIT-SP.md#f7-successfactors-sources-keep-their-configuration-in-the-registry) |
+| 8 | SuccessFactors reads its URL from the registry | 2 hr | Opus 5 | `think` | trigger fired 2026-11-29; owner decides the direction | `op8-successfactors-config` | [F7](AUDIT-SP.md#f7-successfactors-sources-keep-their-configuration-in-the-registry) |
 | 9 | A dry run can migrate the schema | 0.5 hr | Sonnet 5 | `think` | parked | `op9-dry-run-schema` | [F5](AUDIT-SP.md#f5-a-dry-run-can-still-change-the-stores-schema) |
 | 10 | `jobsinlund` defaults the city | 0.25 hr | Sonnet 5 | none | parked | `op10-jobsinlund-city` | [F4](AUDIT-SP.md#f4-jobsinlund-invents-a-city-when-the-api-gives-none) |
 | 11 | Candidates that overlap active sources | 0.25 hr | — (owner) | none | parked | — | [F12](AUDIT-SP.md#f12-the-candidates-list-overlaps-the-active-sources) |
@@ -319,6 +319,8 @@ Add every-row checks to the parse test, or pin a digest of every row beside the 
 - **Trigger:** before adding or editing a SuccessFactors board.
 - **Reference:** [AUDIT-SP](AUDIT-SP.md) [F7](AUDIT-SP.md#f7-successfactors-sources-keep-their-configuration-in-the-registry).
 - **Size and model:** 2 hr, Opus 5, `think`.
+
+**Trigger fired, 2026-11-29** (branch `fix-tetrapak-sort-workday-429`): Tetra Pak's walk gained `sortBy=date` in its registry line, where the search URL still lives, because the direction below is the owner's to choose. A `sortBy` added to its `sources.yaml` URL instead would have changed nothing. See `docs/DECISIONS.md`, "Tetra Pak's walk asks for `sortBy=date`".
 
 The `url` in `sources.yaml` is read for its country facet only, so editing anything else in it changes nothing, silently. The owner decides: derive the search URL from `sources.yaml`, or record that the registry owns it and add a loud check when the two disagree. A stored key must not move. The prompt is written when the trigger fires.
 
