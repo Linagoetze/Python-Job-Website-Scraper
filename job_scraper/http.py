@@ -27,6 +27,8 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -524,6 +526,83 @@ def _retry_delay(attempt: int) -> float:
     return 2.0 * attempt
 
 
+# A 429 is the host asking us to slow down, not a fault: Workday's Cloudflare
+# front answered one to five tenants' very first POST in runs 47 and 48, and to
+# a lone request a day later, then a 200 to the same request a minute after
+# that. So it is retried, but fewer times and far more slowly than a 5xx, and
+# only on the host's own terms: a stated Retry-After is honoured, and one longer
+# than the run should sit through ends the source now rather than stall it. A
+# 429 that outlasts the retries still raises, so the source fails as before.
+_RATE_LIMIT_RETRIES = 2
+_RATE_LIMIT_MAX_WAIT = 120.0
+
+
+def _retry_after_seconds(value: str | None, now: datetime | None = None) -> float | None:
+    """A Retry-After header as seconds from now, or None if absent or unreadable.
+
+    RFC 9110 allows either delay-seconds or an HTTP-date; a date in the past is
+    a wait of nothing.
+    """
+    if value is None or not value.strip():
+        return None
+    text = value.strip()
+    if text.isdigit():
+        return float(text)
+    try:
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - (now or datetime.now(UTC))).total_seconds())
+
+
+def _rate_limit_delay(attempt: int, retry_after: float | None) -> float | None:
+    """Seconds to wait before retrying a 429, or None to give up now.
+
+    Our own wait, when the host states none, is long enough to be felt by
+    nobody: twenty seconds, then forty, which spans the minute in which the
+    lone 429 above cleared.
+    """
+    if attempt > _RATE_LIMIT_RETRIES:
+        return None
+    wait = retry_after if retry_after is not None else 20.0 * attempt
+    return wait if wait <= _RATE_LIMIT_MAX_WAIT else None
+
+
+def _retry_wait(response: Any, attempt: int, url: str) -> float | None:
+    """How long to wait before asking *url* again, or None to raise its error now.
+
+    The one policy `fetch_page` and `post_json` share: a 5xx is a hiccup and is
+    retried quickly, a 429 is a request to slow down and is retried slowly, and
+    every other status is an answer.
+    """
+    status = getattr(response, "status_code", 0) or 0
+    if status == 429:
+        headers = getattr(response, "headers", None) or {}
+        stated = _retry_after_seconds(headers.get("Retry-After"))
+        wait = _rate_limit_delay(attempt, stated)
+        if wait is None:
+            logger.warning(
+                "%s answered 429 Too Many Requests%s; not asking again this run.",
+                url,
+                f" with Retry-After {stated:.0f}s" if stated is not None else "",
+            )
+        else:
+            logger.warning(
+                "%s answered 429 Too Many Requests; waiting %.0fs before asking again "
+                "(retry %d of %d).",
+                url,
+                wait,
+                attempt,
+                _RATE_LIMIT_RETRIES,
+            )
+        return wait
+    if status >= 500 and attempt < _RETRY_ATTEMPTS:
+        return _retry_delay(attempt)
+    return None
+
+
 @dataclass(frozen=True)
 class FetchedPage:
     """One static fetch, with the redirects that led to it.
@@ -555,7 +634,8 @@ def fetch_text(
     the request, not of the cache key, so they must be a function of the URL.
 
     Transient 5xx responses are retried (some hosts, e.g. impactpool.org,
-    intermittently 500 on pages that succeed moments later).
+    intermittently 500 on pages that succeed moments later), and a 429 is
+    retried twice, slowly, on the host's stated Retry-After when it gives one.
 
     Inside an `http_cache()` block this may be answered from disk, or with a
     conditional request the site closes with a 304, in which case no body
@@ -615,10 +695,10 @@ def fetch_page(
                 url=url, final_url=url, redirects=(), text=text, redirects_known=False
             )
         except requests.HTTPError as exc:
-            status = exc.response.status_code if exc.response is not None else 0
-            if status < 500 or attempt == _RETRY_ATTEMPTS:
+            wait = _retry_wait(exc.response, attempt, url)
+            if wait is None:
                 raise
-            time.sleep(_retry_delay(attempt))
+            time.sleep(wait)
     raise AssertionError("unreachable")
 
 
@@ -641,7 +721,7 @@ def post_json(
 
     Deliberately not cached: `requests-cache` does not cache POST by default,
     and a search API's answers are not what the WP9 cache is for. Transient 5xx
-    responses are retried, as in `fetch_text`; there is no curl fallback, which
+    responses and a 429 are retried, as in `fetch_text`; there is no curl fallback, which
     is the one thing this path does not share with it — that hatch exists for
     hosts whose TLS the Python stack cannot negotiate, and none of the three
     POST boards is one.
@@ -657,13 +737,13 @@ def post_json(
         try:
             response.raise_for_status()
         except requests.HTTPError:
-            # The same 5xx retry `fetch_text` has, and for a sharper reason here:
-            # Tetra Pak walks its whole board ten postings at a time, so one
-            # transient 500 on page seven would abandon every page after it and
-            # the source would report a short list rather than an error.
-            if response.status_code < 500 or attempt == _RETRY_ATTEMPTS:
+            # The same retries `fetch_text` has, and for a sharper reason here:
+            # Workday walks a board twenty postings at a time, so one transient
+            # 500 or 429 on page seven would abandon every page after it.
+            wait = _retry_wait(response, attempt, url)
+            if wait is None:
                 raise
-            time.sleep(_retry_delay(attempt))
+            time.sleep(wait)
             continue
         return response.json()
     raise AssertionError("unreachable")

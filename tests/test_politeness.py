@@ -34,6 +34,12 @@ class _Server:
     # How many times a POST should 500 before it starts succeeding, for the
     # retry test — impactpool's flakiness in miniature.
     post_failures: int = 0
+    # The same for a page GET, and which status both fail with: 429 is
+    # Workday's Cloudflare front in runs 47 and 48. `retry_after` is sent
+    # beside it when set.
+    get_failures: int = 0
+    failure_status: int = 500
+    retry_after: str | None = None
 
     @property
     def origin(self) -> str:
@@ -49,6 +55,10 @@ def server() -> Iterator[_Server]:
 
         def do_GET(self) -> None:  # noqa: N802 - stdlib's spelling
             state.requests.append((self.path, self.headers.get("User-Agent")))
+            if self.path != "/robots.txt" and state.get_failures > 0:
+                state.get_failures -= 1
+                self._fail()
+                return
             if self.path == "/robots.txt":
                 if state.robots is None or state.robots_status >= 400:
                     self.send_response(state.robots_status if state.robots is None else 404)
@@ -71,9 +81,7 @@ def server() -> Iterator[_Server]:
             state.requests.append((self.path, self.headers.get("User-Agent")))
             if state.post_failures > 0:
                 state.post_failures -= 1
-                self.send_response(500)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                self._fail()
                 return
             # The server does not enforce robots.txt — the client does — so it
             # answers everything. A test asserting on a refusal therefore fails
@@ -84,6 +92,13 @@ def server() -> Iterator[_Server]:
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _fail(self) -> None:
+            self.send_response(state.failure_status)
+            if state.retry_after is not None:
+                self.send_header("Retry-After", state.retry_after)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def log_message(self, *args: object) -> None:
             pass
@@ -569,6 +584,106 @@ def test_a_post_api_gives_up_and_raises_rather_than_returning_half_a_board(
         with pytest.raises(requests.HTTPError):
             http_mod.post_json(f"{server.origin}/api/jobs", {"pageNum": 7})
     assert len(server.requests) == http_mod._RETRY_ATTEMPTS
+
+
+def _record_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Swap the fetchers' sleep for a recorder, so a test asserts the wait without serving it."""
+    waits: list[float] = []
+    monkeypatch.setattr(http_mod.time, "sleep", waits.append)
+    return waits
+
+
+def test_a_post_api_retries_a_429_slowly(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs 47 and 48: Workday's front answered 429 to a tenant's first POST.
+
+    One 429 used to end the source. It is now asked twice more, twenty and then
+    forty seconds later, since the host stated no wait of its own.
+    """
+    waits = _record_waits(monkeypatch)
+    server.post_failures = 2
+    server.failure_status = 429
+
+    with http_mod.polite_fetching(user_agent="job-scraper/0.1 (test)", delay=0, check_robots=False):
+        assert http_mod.post_json(f"{server.origin}/api/jobs", {"offset": 0}) == {"results": []}
+    assert len(server.requests) == 3
+    assert waits == [20.0, 40.0]
+
+
+def test_a_429_that_outlasts_the_retries_still_fails_the_source(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fewer attempts than a 5xx gets: a host asking us to slow down is not asked five times."""
+    waits = _record_waits(monkeypatch)
+    server.post_failures = 99
+    server.failure_status = 429
+
+    with http_mod.polite_fetching(user_agent="job-scraper/0.1 (test)", delay=0, check_robots=False):
+        with pytest.raises(requests.HTTPError, match="429"):
+            http_mod.post_json(f"{server.origin}/api/jobs", {"offset": 0})
+    assert len(server.requests) == http_mod._RATE_LIMIT_RETRIES + 1
+    assert waits == [20.0, 40.0]
+
+
+def test_a_429_waits_as_long_as_the_host_says(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits = _record_waits(monkeypatch)
+    server.post_failures = 1
+    server.failure_status = 429
+    server.retry_after = "7"
+
+    with http_mod.polite_fetching(user_agent="job-scraper/0.1 (test)", delay=0, check_robots=False):
+        http_mod.post_json(f"{server.origin}/api/jobs", {"offset": 0})
+    assert waits == [7.0]
+
+
+def test_a_429_asking_for_a_longer_wait_than_the_run_should_sit_through_fails_now(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stated hour is honoured by not asking again this run, not by stalling it."""
+    waits = _record_waits(monkeypatch)
+    server.post_failures = 99
+    server.failure_status = 429
+    server.retry_after = "3600"
+
+    with http_mod.polite_fetching(user_agent="job-scraper/0.1 (test)", delay=0, check_robots=False):
+        with pytest.raises(requests.HTTPError, match="429"):
+            http_mod.post_json(f"{server.origin}/api/jobs", {"offset": 0})
+    assert len(server.requests) == 1
+    assert waits == []
+
+
+def test_a_page_get_retries_a_429_by_the_same_policy(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits = _record_waits(monkeypatch)
+    server.get_failures = 1
+    server.failure_status = 429
+
+    with http_mod.polite_fetching(user_agent="job-scraper/0.1 (test)", delay=0, check_robots=False):
+        assert "page" in http_mod.fetch_text(f"{server.origin}/jobs")
+    assert [path for path, _ in server.requests] == ["/jobs", "/jobs"]
+    assert waits == [20.0]
+
+
+@pytest.mark.parametrize(
+    ("header", "seconds"),
+    [
+        (None, None),
+        ("", None),
+        ("soon", None),
+        ("30", 30.0),
+        ("Sun, 29 Nov 2026 12:01:30 GMT", 90.0),
+        ("Sun, 29 Nov 2026 11:00:00 GMT", 0.0),  # already past: no wait
+    ],
+)
+def test_retry_after_is_read_as_seconds_or_as_a_date(
+    header: str | None, seconds: float | None
+) -> None:
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 11, 29, 12, 0, 0, tzinfo=UTC)
+    assert http_mod._retry_after_seconds(header, now=now) == seconds
 
 
 def test_a_client_error_is_not_retried(server: _Server, monkeypatch: pytest.MonkeyPatch) -> None:
