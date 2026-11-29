@@ -2366,3 +2366,38 @@ session — see `CLAUDE.md`.
   Until it is, the run skips the source as having no extractor. It is not on the
   tombstone: the owner said drop, not tombstone, and tombstoning would bring the
   publishing rule that keeps a tombstoned board's name out of the plan files.
+- **Tetra Pak's walk asks for `sortBy=date` (2026-11-29, after run 48).** Run 48
+  read 13 of a stated 14. One render pair that day reproduced it: page
+  `pageNumber=1` opened with a posting page 0 already held, so one posting was
+  on neither page. The default order, "Most Relevant", ties every posting on an
+  empty search, and the tie is broken differently between renders. "Most
+  Recent" is the board's only other sort option; choosing it in the page sets
+  `sortBy=date` in the URL, so it stays a URL parameter at rung 1-2 on the
+  `/search/` path robots.txt allows. Two live walks under it read 14 of 14 in
+  the same order. The page shows no dates, so whether two postings of one day
+  can still swap is unknown: `reconcile` remains the backstop, and a repeat is
+  refused as a short walk (pinned in `tests/test_pagination.py`). The fixture
+  pages predate the parameter and its fixture case keeps the URL they came from;
+  the replay serves pages in order, so this does not matter to the golden test.
+- **A 429 is retried twice, slowly, on the host's own terms (2026-11-29, after
+  run 48).** slack, path, irc and busuu failed with a 429 in runs 47 and 48, and
+  axis_comms in run 48. airbus, the only Workday board narrowed to one page,
+  passed both times. No code or User-Agent change lay between run 46 and run 47.
+  The 429 comes from Cloudflare in front of `*.myworkdayjobs.com`, as an HTML
+  page with no `Retry-After`. A lone POST a day after run 48, with nothing else
+  running, drew one; the same request a minute later drew a 200. So
+  spacing requests further apart would not have prevented it, and one 429 ended
+  the source because only 5xx was retried. `fetch_page` and `post_json` now
+  share `_retry_wait`: a 5xx as before; a 429 twice more (`_RATE_LIMIT_RETRIES`)
+  after the stated `Retry-After` (seconds or an HTTP-date), or 20s then 40s when
+  none is stated; and not at all when the stated wait exceeds two minutes
+  (`_RATE_LIMIT_MAX_WAIT`), because stalling the run is worse than failing one
+  source. Each wait is logged at WARNING. A 429 that outlasts the retries still
+  raises, so the source fails, stored jobs are kept and nothing is delisted.
+  What was deliberately not done: anything that makes the request look like a
+  browser (headers, cookies, User-Agent) to get past Cloudflare. That would be
+  evasion, not politeness. If 429s persist through the retries, the next
+  question is Workday's, or the owner's, not the fetcher's. Not added either: a
+  pause for other threads at a host after its 429. The throttle is per host, and
+  the 429s were not caused by our request rate. Cost: at most a minute of
+  waiting per request that draws one.

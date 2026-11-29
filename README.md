@@ -1204,6 +1204,12 @@ site:
   `job_scraper/experience_filter.py`) are a cap on this tool, not on any one
   site: they mean ten different employers in parallel, not ten requests landing
   on one.
+- A `429 Too Many Requests` is asked twice more: after the host's own
+  `Retry-After` if it states one, otherwise twenty and then forty seconds later,
+  each wait logged as a warning. A stated wait over two minutes, or a third 429,
+  fails the source as before. Stored jobs are kept, and nothing is delisted.
+  A run that meets them can therefore take a minute or more longer per page that
+  drew one.
 - Run it on a schedule measured in hours, not minutes. Job postings do not change
   that fast.
 
